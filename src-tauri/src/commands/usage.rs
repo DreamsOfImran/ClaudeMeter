@@ -115,9 +115,13 @@ pub async fn fetch_usage_from_session<R: Runtime>(
                 return null;
             }
 
+            // innerText keeps line breaks between elements; textContent glues
+            // "Resets at 9:10 PM" onto the next line ("Now: 42 min of 5 hr").
+            function textOf(el) { return el.innerText || el.textContent || ''; }
+
             function extractPercent(container) {
                 if (!container) return null;
-                const text = container.textContent || '';
+                const text = textOf(container);
                 // Try "Xused" format first, then plain "X%"
                 let m = text.match(/(\d+)\s*%\s*used/i);
                 if (!m) m = text.match(/(\d+(?:\.\d+)?)\s*%/);
@@ -126,7 +130,7 @@ pub async fn fetch_usage_from_session<R: Runtime>(
 
             function extractResetTime(container) {
                 if (!container) return null;
-                const text = container.textContent || '';
+                const text = textOf(container);
                 const m = text.match(/Resets?\s+(?:in\s+)?([^\n•·|]+)/i);
                 if (m) {
                     let t = m[1].trim().replace(/\s*(Learn more|\d+\s*%|used).*$/i, '').trim();
@@ -151,7 +155,8 @@ pub async fn fetch_usage_from_session<R: Runtime>(
                     data.sessionResetTime  = extractResetTime(sessionSection);
                 }
 
-                const allModelsSection = findSection('All models');
+                // claude.ai renamed the weekly card from "All models" to "This week".
+                const allModelsSection = findSection('All models') || findSection('This week');
                 if (allModelsSection) {
                     data.weeklyAllModelsPercent = extractPercent(allModelsSection);
                     data.weeklyAllModelsReset   = extractResetTime(allModelsSection);
@@ -165,7 +170,7 @@ pub async fn fetch_usage_from_session<R: Runtime>(
 
                 const extraSection = findSection('Extra usage');
                 if (extraSection) {
-                    const extraText = extraSection.textContent || '';
+                    const extraText = textOf(extraSection);
                     data.extraPercent = extractPercent(extraSection);
                     data.extraReset   = extractResetTime(extraSection);
                     const sm = extraText.match(/[€$£¥]([\d.]+)\s*spent/i);

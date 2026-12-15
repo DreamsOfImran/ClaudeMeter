@@ -90,6 +90,15 @@ pub fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
                 };
                 show_window_at_tray(app, pos_x, pos_y, width, height);
             }
+            #[cfg(target_os = "macos")]
+            if let TrayIconEvent::Click {
+                button: MouseButton::Right,
+                button_state: MouseButtonState::Down,
+                ..
+            } = event
+            {
+                mac_menu::show(tray.app_handle());
+            }
         })
         .on_menu_event(|app, event| match event.id.as_ref() {
             "auth" => {
@@ -152,6 +161,9 @@ pub fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
         })
         .build(app)?;
 
+    #[cfg(target_os = "macos")]
+    mac_menu::detach(app.handle());
+
     Ok(())
 }
 
@@ -182,6 +194,55 @@ pub fn update_auth_menu_item(app: &AppHandle, is_logged_in: bool) {
         if let Some(tray) = app.tray_by_id("main-tray") {
             let _ = tray.set_menu(Some(menu));
         }
+        #[cfg(target_os = "macos")]
+        mac_menu::detach(app);
+    }
+}
+
+/// On recent macOS (seen on 27), an NSStatusItem with a menu attached opens that
+/// menu on *every* click, so left-click never reaches our popover handler.
+/// Keep the menu detached and attach it only while showing it on right-click.
+/// shortcut: mirrors upstream tray-icon 0.28; drop this once Tauri ships it.
+#[cfg(target_os = "macos")]
+mod mac_menu {
+    use objc2::{rc::Retained, MainThreadMarker};
+    use objc2_app_kit::NSMenu;
+    use std::cell::RefCell;
+    use tauri::AppHandle;
+
+    thread_local! {
+        // Only touched inside `with_inner_tray_icon`, which runs on the main thread.
+        static MENU: RefCell<Option<Retained<NSMenu>>> = const { RefCell::new(None) };
+    }
+
+    /// Take the menu tray-icon just attached off the status item. Call after every `set_menu`.
+    pub fn detach(app: &AppHandle) {
+        let Some(tray) = app.tray_by_id("main-tray") else { return };
+        let _ = tray.with_inner_tray_icon(|inner| {
+            let (Some(item), Some(mtm)) = (inner.ns_status_item(), MainThreadMarker::new()) else {
+                return;
+            };
+            if let Some(menu) = item.menu(mtm) {
+                item.setMenu(None);
+                MENU.with(|m| *m.borrow_mut() = Some(menu));
+            }
+        });
+    }
+
+    pub fn show(app: &AppHandle) {
+        let Some(tray) = app.tray_by_id("main-tray") else { return };
+        let _ = tray.with_inner_tray_icon(|inner| {
+            let (Some(item), Some(mtm)) = (inner.ns_status_item(), MainThreadMarker::new()) else {
+                return;
+            };
+            let (Some(menu), Some(button)) = (MENU.with(|m| m.borrow().clone()), item.button(mtm))
+            else {
+                return;
+            };
+            item.setMenu(Some(&menu));
+            unsafe { button.performClick(None) }; // blocks until the menu closes
+            item.setMenu(None);
+        });
     }
 }
 
